@@ -1,0 +1,33 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          which cmake || brew install cmake
+
+      - name: Build unsigned device IPA
+        run: bash scripts/build-ios.sh device
+
+      - name: Verify IPA
+        run: |
+          ls -lh build/Scrcpy-unsigned.ipa
+          shasum -a 256 build/Scrcpy-unsigned.ipa
+          unzip -l build/Scrcpy-unsigned.ipa | head -n 40
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Scrcpy-unsigned-ipa
+          path: build/Scrcpy-unsigned.ipa
+          retention-days: 7
