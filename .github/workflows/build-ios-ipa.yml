@@ -16,14 +16,54 @@ jobs:
           brew install xcodegen
           which cmake || brew install cmake
 
-      - name: Build unsigned device IPA
-        run: bash scripts/build-ios.sh device
-
-      - name: Verify IPA
+      - name: Prepare scrcpy-server v5.0.1 and build MicServer DEX from upstream source
         run: |
+          set -euo pipefail
+          mkdir -p Resources
+          curl -fsSL -o Resources/scrcpy-server.jar \
+            https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1
+          echo "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536  Resources/scrcpy-server.jar" | shasum -a 256 -c -
+
+          # Upstream v1.0.0 APK asset was removed from releases; compile MicServer.java from moteng-network/scrcpy-apk@v1.0.0
+          mkdir -p /tmp/micbuild/src/cn/felix021/scrcpy /tmp/micbuild/classes /tmp/micbuild/dex
+          curl -fsSL -o /tmp/micbuild/src/cn/felix021/scrcpy/MicServer.java \
+            https://raw.githubusercontent.com/moteng-network/scrcpy-apk/v1.0.0/app/src/main/java/cn/felix021/scrcpy/MicServer.java
+          ANDROID_JAR=$(find "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platforms" -name android.jar | sort -V | tail -n 1)
+          D8_BIN=$(find "${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools" -name d8 | sort -V | tail -n 1)
+          echo "Using ANDROID_JAR=$ANDROID_JAR D8_BIN=$D8_BIN"
+          javac -source 8 -target 8 -cp "$ANDROID_JAR" -d /tmp/micbuild/classes /tmp/micbuild/src/cn/felix021/scrcpy/MicServer.java
+          "$D8_BIN" --min-api 26 --output /tmp/micbuild/dex $(find /tmp/micbuild/classes -name "*.class")
+          python3 - << "PY"
+          import zipfile
+          from pathlib import Path
+          dex = Path("/tmp/micbuild/dex/classes.dex").read_bytes()
+          with zipfile.ZipFile("Resources/microphone-server.jar", "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              zf.writestr(zipfile.ZipInfo("classes.dex", date_time=(2026, 1, 1, 0, 0, 0)), dex)
+          print("Built Resources/microphone-server.jar:", len(dex), "bytes")
+          PY
+
+      - name: Build BoringSSL for iphoneos
+        run: bash scripts/build-crypto.sh iphoneos
+
+      - name: Generate Xcode project and archive unsigned IPA
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild -project Scrcpy.xcodeproj -scheme Scrcpy -configuration Release \
+            -destination "generic/platform=iOS" -archivePath build/Scrcpy.xcarchive \
+            CODE_SIGNING_ALLOWED=NO archive
+          python3 - << "PY"
+          from pathlib import Path
+          import zipfile
+          source = Path("build/Scrcpy.xcarchive/Products/Applications/Scrcpy.app")
+          with zipfile.ZipFile("build/Scrcpy-unsigned.ipa", "w", zipfile.ZIP_DEFLATED) as archive:
+              for file in sorted(source.rglob("*")):
+                  if file.is_file():
+                      archive.write(file, Path("Payload/Scrcpy.app") / file.relative_to(source))
+          print("Created build/Scrcpy-unsigned.ipa")
+          PY
           ls -lh build/Scrcpy-unsigned.ipa
           shasum -a 256 build/Scrcpy-unsigned.ipa
-          unzip -l build/Scrcpy-unsigned.ipa | head -n 40
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
